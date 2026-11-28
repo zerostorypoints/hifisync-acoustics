@@ -4,7 +4,8 @@
 engine. The node keeps an outbound connection to the engine: it long-polls for a `record`
 command, records 48 kHz, 16-bit PCM into PSRAM (mono, or two channels from two microphones, see
 [Stereo](#stereo-two-microphones-on-one-bus)), uploads the WAV and acks, as described in
-[Node protocol](api.md#node-protocol). Home Assistant is not in this path.
+[Node protocol](api.md#node-protocol). One board can also carry two nodes, each with its own
+microphone ([Two nodes on one board](#two-nodes-on-one-board)). Home Assistant is not in this path.
 
 The reference hardware is an ESP32-S3 DevKitC-1 (N16R8: 16 MB flash, 8 MB octal PSRAM) with an
 IM73D122 PDM microphone, clock on GPIO4, data on GPIO5, right channel.
@@ -221,6 +222,42 @@ binaural measures (ITD, ILD per octave, IACC) with channel 0 as the left ear and
 the right ear (see `binaural` in [the API](api.md#sessions)). Wire the mic at the left ear to
 the slot that lands in channel 0. The API section also says how to check the order with a
 left/right measurement.
+
+## Two nodes on one board
+
+One board can run two `acoustics_capture` instances, each a node with its own microphone, node id
+and token. Use it for two microphones that cannot share a bus, for example an IM73D122 (PDM) and
+an INMP441-type I2S microphone side by side, to compare them on the same sweep.
+
+It is not stereo. Each node records its own WAV from its own I2S controller, and the two
+recordings do not start on the same sample, so the timing between them is not kept. For anything
+that depends on the timing between two microphones, such as the two ears of a binaural head, use
+[Stereo](#stereo-two-microphones-on-one-bus): two microphones of the same kind on one PDM bus.
+
+**Wiring.** The ESP32-S3 has two I2S controllers, and PDM receive works only on port 0; ESPHome
+gives port 0 to the bus with the PDM microphone. The example keeps the IM73D122 on GPIO4 (CLK)
+and GPIO5 (DATA), L/R to 3.3 V, and puts the I2S microphone on GPIO6 (SCK), GPIO7 (WS) and GPIO15
+(SD), L/R to GND, both on 3.3 V. Other free GPIOs work too; on an N16R8 module avoid GPIO26 to 37
+(flash and octal PSRAM) and GPIO19 and 20 (USB).
+
+**YAML.** [`esphome/examples/capture-node-dual.yaml`](../esphome/examples/capture-node-dual.yaml)
+is a complete configuration: two `i2s_audio` buses, two microphones, a `sound_level` sensor with
+`passive: false` for each, so both keep running, and a list of two `acoustics_capture` entries.
+An INMP441-type microphone sends 24-bit samples in 32-bit slots, so its microphone takes
+`bits_per_sample: 32bit`; the capture source keeps the top 16 bits (ESPHome truncates, without
+dither).
+
+The configuration check enforces three rules when there is more than one instance:
+
+- each has its own `node_id` (the default, the device name, would be the same for both);
+- each has its own node token: the engine binds a token to one node, so create one per node
+  ([Create the token](#create-the-token-and-register-the-node));
+- the instances can record at the same moment, so `max_capture` × channels, summed over all of
+  them, is at most 80 s of PSRAM: 40 s each for two mono nodes.
+
+In a session, assign both nodes to points as usual. For a comparison of two microphones, put both
+at one position and compare their results, or calibrate each against the reference
+([calibration.md](calibration.md)).
 
 ## Compile check
 
