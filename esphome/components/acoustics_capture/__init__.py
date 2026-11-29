@@ -11,6 +11,7 @@ import re
 import esphome.codegen as cg
 from esphome.components import esp32, microphone, text_sensor
 import esphome.config_validation as cv
+import esphome.final_validate as fv
 from esphome.const import (
     CONF_CHANNELS,
     CONF_ID,
@@ -21,6 +22,10 @@ from esphome.const import (
 from esphome.core import CORE
 
 CODEOWNERS = ["@zerostorypoints"]
+# Several instances may share one board, each a node of its own with its own microphone (for
+# example a PDM and an I2S microphone on the two I2S controllers). _final_validate_instances
+# keeps their node ids and tokens distinct and their capture buffers within PSRAM together.
+MULTI_CONF = True
 # psram: the capture buffer (at most 7.68 MB: 80 s mono or 40 s stereo) only fits in PSRAM.
 DEPENDENCIES = ["microphone", "network", "psram"]
 AUTO_LOAD = ["json", "text_sensor"]
@@ -36,7 +41,8 @@ SAMPLE_RATE = 48000
 # The longest capture the node accepts by default, per channel count.
 DEFAULT_MAX_CAPTURE_S = {1: 60, 2: 40}
 # The capture buffer is at most this many channel-seconds: 80 s mono or 40 s stereo, 7.68 MB at
-# 48 kHz/16 bit. That fits in 8 MB PSRAM with room for the rest of the firmware.
+# 48 kHz/16 bit. That fits in 8 MB PSRAM with room for the rest of the firmware. Instances on one
+# board can record at the same moment, so the limit holds for the sum of their buffers.
 MAX_CHANNEL_SECONDS = 80
 
 acoustics_capture_ns = cg.esphome_ns.namespace("acoustics_capture")
@@ -109,15 +115,67 @@ CONFIG_SCHEMA = cv.All(
     cv.only_on([PLATFORM_ESP32]),
 )
 
-FINAL_VALIDATE_SCHEMA = cv.Schema(
-    {
-        cv.Required(
-            CONF_MICROPHONE
-        ): microphone.final_validate_microphone_source_schema(
-            "acoustics_capture", sample_rate=SAMPLE_RATE
-        ),
-    },
-    extra=cv.ALLOW_EXTRA,
+def _channel_seconds(config):
+    return (
+        config[CONF_MAX_CAPTURE].total_milliseconds
+        / 1000.0
+        * len(config[CONF_MICROPHONE][CONF_CHANNELS])
+    )
+
+
+def _final_validate_instances(config):
+    """Checks that only matter with two or more instances on one board.
+
+    Runs for each instance; the whole set is checked once, from the first.
+    """
+    instances = fv.full_config.get().get("acoustics_capture", [])
+    if len(instances) < 2 or config[CONF_ID] != instances[0][CONF_ID]:
+        return config
+    node_ids = []
+    for index, instance in enumerate(instances):
+        if CONF_NODE_ID not in instance:
+            # The default, the device name, would be the same for every instance.
+            raise cv.Invalid(
+                "with more than one acoustics_capture, each needs its own node_id",
+                ["acoustics_capture", index, CONF_NODE_ID],
+            )
+        node_ids.append(instance[CONF_NODE_ID])
+    if len(set(node_ids)) != len(node_ids):
+        raise cv.Invalid(
+            f"acoustics_capture node_ids must differ: {', '.join(node_ids)}"
+        )
+    tokens = [instance[CONF_TOKEN] for instance in instances]
+    if len(set(tokens)) != len(tokens):
+        # The engine binds a node token to one node id; a shared token fails to register.
+        raise cv.Invalid(
+            "each acoustics_capture needs its own node token (a token belongs to one node)"
+        )
+    total = sum(_channel_seconds(instance) for instance in instances)
+    if total > MAX_CHANNEL_SECONDS:
+        parts = ", ".join(
+            f"{instance[CONF_NODE_ID]} {_channel_seconds(instance):g}" for instance in instances
+        )
+        raise cv.Invalid(
+            f"acoustics_capture instances together need {total:g} channel-seconds of PSRAM "
+            f"({parts}); at most {MAX_CHANNEL_SECONDS} fit, because they can record at the same "
+            f"time. Lower max_capture, for example to {MAX_CHANNEL_SECONDS // len(instances)}s "
+            f"each for mono instances"
+        )
+    return config
+
+
+FINAL_VALIDATE_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            cv.Required(
+                CONF_MICROPHONE
+            ): microphone.final_validate_microphone_source_schema(
+                "acoustics_capture", sample_rate=SAMPLE_RATE
+            ),
+        },
+        extra=cv.ALLOW_EXTRA,
+    ),
+    _final_validate_instances,
 )
 
 

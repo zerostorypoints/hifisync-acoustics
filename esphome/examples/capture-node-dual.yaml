@@ -1,0 +1,102 @@
+# Two measurement nodes on one board: ESP32-S3 with 8 MB octal PSRAM, an IM73D122 PDM microphone
+# on one I2S controller and an INMP441-type I2S microphone on the other. Each microphone is a node
+# of its own (own node_id and token), so both record the same sweep and the engine compares them
+# like any two nodes. docs/node-firmware.md, "Two nodes on one board", describes it.
+# Compile check: cp secrets.example.yaml secrets.yaml && esphome compile capture-node-dual.yaml
+
+esphome:
+  name: node-c
+  min_version: 2026.9.0
+
+esp32:
+  variant: esp32s3
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+  level: DEBUG
+  hardware_uart: UART0
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [acoustics_capture]
+
+# ---- Two I2S buses ----
+# PDM receive exists only on I2S port 0; ESPHome gives that port to the bus with the PDM
+# microphone, whatever the order here. The other bus gets port 1.
+i2s_audio:
+  - id: pdm_bus
+    i2s_lrclk_pin: GPIO4   # -> CLK of the IM73D122
+  - id: i2s_bus
+    i2s_lrclk_pin: GPIO7   # -> WS of the INMP441-type mic
+    i2s_bclk_pin: GPIO6    # -> SCK
+
+microphone:
+  - platform: i2s_audio
+    id: mic_pdm
+    i2s_audio_id: pdm_bus
+    adc_type: external
+    pdm: true
+    i2s_din_pin: GPIO5     # <- DATA of the IM73D122 (its L/R pin to 3.3 V: right channel)
+    sample_rate: 48000
+    bits_per_sample: 16bit
+    channel: right
+  - platform: i2s_audio
+    id: mic_i2s
+    i2s_audio_id: i2s_bus
+    adc_type: external
+    pdm: false
+    i2s_din_pin: GPIO15    # <- SD of the INMP441-type mic (its L/R pin to GND: left channel)
+    sample_rate: 48000
+    # The mic sends 24-bit samples in 32-bit slots; the capture source takes the top 16 bits.
+    bits_per_sample: 32bit
+    channel: left
+
+# Not passive: each keeps its microphone running, so the passive capture sources receive audio
+# whenever a command arrives.
+sensor:
+  - platform: sound_level
+    microphone: mic_pdm
+    passive: false
+    measurement_duration: 1s
+    rms:
+      name: Sound level PDM
+  - platform: sound_level
+    microphone: mic_i2s
+    passive: false
+    measurement_duration: 1s
+    rms:
+      name: Sound level I2S
+
+# Both instances can record at once, so their buffers share the PSRAM budget: 40 s mono each,
+# 2 x 40 s x 96 000 B/s = 7.68 MB of the 8 MB.
+acoustics_capture:
+  - id: capture_pdm
+    microphone: mic_pdm
+    engine_url: http://192.0.2.10:8765
+    node_id: node-c-pdm
+    token: !secret acoustics_node_token
+    max_capture: 40s
+    state:
+      name: Capture state PDM
+  - id: capture_i2s
+    microphone: mic_i2s
+    engine_url: http://192.0.2.10:8765
+    node_id: node-c-i2s
+    token: !secret acoustics_node_token_2
+    max_capture: 40s
+    state:
+      name: Capture state I2S

@@ -31,3 +31,4 @@ jobs:
       - run: cp esphome/examples/secrets.example.yaml esphome/examples/secrets.yaml
       - run: uvx esphome@2026.9.1 compile esphome/examples/capture-node.yaml
       - run: uvx esphome@2026.9.1 compile esphome/examples/capture-node-stereo.yaml
+      - run: uvx esphome@2026.9.1 compile esphome/examples/capture-node-dual.yaml
